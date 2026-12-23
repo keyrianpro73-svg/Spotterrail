@@ -1,0 +1,3 @@
+{"name":"spotterrail","private":true,"type":"module",
+ "scripts":{"gtfs":"node scripts/build-gtfs.mjs gtfs","test":"node test/calendar.test.mjs && node test/realtime.test.mjs && node test/data.test.mjs && node test/api.test.mjs","rt:check":"node scripts/check-realtime.mjs","dev":"netlify dev"},
+ "dependencies":{"@netlify/blobs":"^8.1.0","hash-wasm":"^4.11.0"}}

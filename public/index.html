@@ -1,0 +1,160 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SpotterRail — L'outil des passionnés du ferroviaire</title>
+<style>
+:root{--ink:#10243a;--board:#1b3a5c;--paper:#f3f5f7;--card:#fff;--line:#d5dbe2;--amber:#f2b705;--mute:#5d6b7a;--ok:#1f8a5b}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+h1,h2,h3,.t{font-family:"DIN Condensed","Barlow Condensed","Arial Narrow",sans-serif;letter-spacing:.2px}
+header{background:var(--ink);color:#fff;position:sticky;top:0;z-index:5}
+.bar{max-width:760px;margin:auto;padding:10px 14px;display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center}
+.logo{font-size:26px;font-weight:700;margin-right:auto}nav{display:flex;flex-wrap:wrap;gap:2px 16px;width:100%}nav a{color:#c9d4e0;text-decoration:none;padding:4px 0;font-size:15px}nav a.on{color:var(--amber);border-bottom:2px solid var(--amber)}
+main{max-width:760px;margin:auto;padding:16px 14px 90px}h2{font-size:30px;margin:6px 0 12px}
+.btn{display:inline-block;border:0;border-radius:8px;padding:13px 18px;font:600 16px system-ui;background:var(--amber);color:var(--ink);cursor:pointer;text-decoration:none}
+.btn.alt{background:#fff;border:1.5px solid var(--ink)}.btn.big{width:100%;padding:18px;font-size:18px}.btn.sm{padding:8px 12px;font-size:14px}
+input{width:100%;padding:12px;border:1.5px solid var(--line);border-radius:8px;font:16px system-ui;background:#fff}
+.row{display:flex;gap:10px}.row>*{flex:1}label{font-size:14px;color:var(--mute);display:block;margin:10px 0 4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:8px 0;display:flex;gap:12px;align-items:center}
+.card.sel{border-color:var(--ok);box-shadow:inset 4px 0 0 var(--ok)}.card .b{flex:1;min-width:0}
+.time{font-size:30px;font-weight:700;min-width:70px}.mute{color:var(--mute);font-size:14px}
+.chip{display:inline-block;background:var(--board);color:#fff;border-radius:6px;padding:2px 8px;margin:2px 4px 2px 0;font-size:14px}
+.steps{display:flex;gap:6px;margin-bottom:12px}.steps i{flex:1;height:5px;border-radius:3px;background:var(--line)}.steps i.on{background:var(--board)}
+.foot{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);padding:10px 14px}.foot>div{max-width:760px;margin:auto;display:flex;gap:10px}
+.toast{position:fixed;left:14px;right:14px;bottom:84px;background:#b3261e;color:#fff;border-radius:8px;padding:10px 14px;z-index:9}.note{font-size:13px;color:var(--mute);margin-top:30px;border-top:1px solid var(--line);padding-top:12px}
+.warn{background:#fff6d6;border:1px solid #ecd27a;border-radius:8px;padding:10px;font-size:14px}
+:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+</style></head><body>
+<header><div class="bar"><span class="logo t">SpotterRail</span><nav id="nav"></nav></div></header>
+<main id="app">Chargement…</main>
+<script src="rt-match.js"></script>
+<script>
+const $=s=>document.querySelector(s),app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[-']/g,' ');
+const hhmm=m=>String(Math.floor(m/60)%24).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const get=async u=>{const r=await fetch(u);if(!r.ok)throw Error(u);return r.json()};
+const api=async(m,p,b)=>{const r=await fetch('/api/'+p,{method:m,headers:{'content-type':'application/json'},body:b&&JSON.stringify(b)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Erreur serveur');return j};
+let D={},me=null,RT={},rtInfo='',rtErr='',W={picked:[],date:'',from:'08:00',to:'10:00',trains:[],sel:new Set(),step:1,name:''},G={u:null,from:'',to:'',list:[]};
+const saved=()=>{try{return JSON.parse(localStorage.getItem('sr_sessions')||'[]')}catch{return[]}};
+const store=a=>localStorage.setItem('sr_sessions',JSON.stringify(a));
+const toast=m=>{const d=document.createElement('div');d.className='toast';d.setAttribute('role','alert');d.textContent=m;document.body.append(d);setTimeout(()=>d.remove(),5000)};
+const stName=u=>D.byId[u]?.[1]||'Gare hors liste';
+const ymd=s=>new Date(Date.UTC(+s.slice(0,4),+s.slice(4,6)-1,+s.slice(6,8)));
+const iso=d=>new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const today=()=>iso(new Date());
+async function init(){
+  [D.meta,D.stations,D.routes,D.svc]=await Promise.all(['meta','stations','routes','services'].map(f=>get(`data/${f}.json`)));
+  D.byId=Object.fromEntries(D.stations.map(s=>[s[0],s]));D.idx=D.stations.map(s=>[norm(s[1]),s]);
+  D.bits=D.svc.map(b=>Uint8Array.from(atob(b),c=>c.charCodeAt(0)));
+  const t=new Date();W.date=iso(t<ymd(D.meta.start)?ymd(D.meta.start):t>ymd(D.meta.end)?ymd(D.meta.end):t);
+  const n=new Date();G.from=hhmm(n.getHours()*60);G.to=hhmm(Math.min(n.getHours()+3,23)*60+59);
+  try{me=(await api('GET','me')).user}catch{}route()}
+const active=(s,date,off)=>{const d=Math.round((Date.parse(date)-ymd(D.meta.start))/864e5)+off;
+  return d>=0&&d<D.bits[s].length*8&&(D.bits[s][d>>3]>>(d&7))&1};
+async function find(list,date,from,to){
+  const [s,e]=[from,to].map(x=>+x.slice(0,2)*60+ +x.slice(3));let out=[];
+  for(const u of list)out=out.concat(windowPassages(await get(`data/st/${u}.json`),u,date,s,e,active,D.routes,iso));
+  await loadRT(out,date);return out.sort((a,b)=>a.t-b.t||a.no-b.no)}
+async function loadRT(list,date){RT={};rtInfo='';rtErr='';if(date!==today()||!list.length)return;
+  try{const j=await api('GET','realtime?stops='+[...new Set(list.map(t=>t.st))].join(','));RT=j.trains;rtInfo=j.feedTimestamp}catch(x){rtErr='Temps réel indisponible pour le moment : horaires théoriques uniquement.'}}
+const rtBanner=()=>rtErr?`<p class="warn">${esc(rtErr)}</p>`:rtInfo?`<p class="mute">Temps réel : flux SNCF du ${new Date(rtInfo*1000).toLocaleString('fr')} (le flux couvre environ l'heure à venir).</p>`:'';
+const rtLine=t=>{const r=t.sd?rtMatch(RT,t):null;if(!r)return'<span class="mute">Horaire théorique'+(Object.keys(RT).length&&t.sd?' (pas de temps réel fiable)':'')+'</span>';const u=r.ts?new Date(r.ts*1000).toLocaleTimeString('fr',{hour:'2-digit',minute:'2-digit'}):'?';
+  if(r.tripCancelled)return`<b style="color:#b3261e">Train supprimé (temps réel, maj ${u})</b>`;
+  if(r.skipped)return`<b style="color:#b3261e">Arrêt supprimé dans cette gare (temps réel, maj ${u})</b>`;
+  const est=r.time?new Date(r.time*1000).toLocaleTimeString('fr',{hour:'2-digit',minute:'2-digit'}):null;
+  return`<b style="color:var(--ok)">Temps réel : ${r.delay?(r.delay>0?'+':'')+Math.round(r.delay/60)+' min':'à l’heure'}${est?' · estimé '+est:''}</b> <span class="mute">(maj ${u})</span>`};
+const card=(t,btn=true)=>`<div class="card ${W.sel.has(t.id)&&btn?'sel':''}"><div class="time t">${hhmm(t.t)}</div><div class="b"><b>${t.d===t.st?'Terminus ici':'→ '+esc(stName(t.d))}</b>
+<div class="mute">${esc(stName(t.st))}${t.ns?' · <b>passage sans arrêt</b>':''} · train n° ${esc(t.no)} · ${esc(t.route[0])} ${esc(t.route[2])}</div><div>${rtLine(t)}</div></div>
+<div style="display:grid;gap:6px">${btn?`<button class="btn sm ${W.sel.has(t.id)?'alt':''}" data-tog="${esc(t.id)}">${W.sel.has(t.id)?'Retirer':'Choisir'}</button>`:''}<a class="btn sm alt" href="#/detail/${encodeURIComponent(t.no)}/${t.sd||''}/${t.st}">Détail</a></div></div>`;
+const steps=n=>`<div class="steps">${[1,2,3,4].map(i=>`<i class="${i<=n?'on':''}"></i>`).join('')}</div>`;
+async function weather(){
+  const d=W.date,days=(Date.parse(d)-Date.now())/864e5;if(days>15)return`<p class="warn">Prévisions pas encore disponibles pour le ${d} (limite : 16 jours).</p>`;
+  const [s,e]=[+W.from.slice(0,2),+W.to.slice(0,2)];let h='';
+  for(const u of W.picked){const [,n,la,lo]=D.byId[u];
+    try{const j=await get(`https://api.open-meteo.com/v1/forecast?latitude=${la}&longitude=${lo}&hourly=temperature_2m,precipitation_probability,wind_speed_10m&start_date=${d}&end_date=${d}&timezone=Europe%2FParis`);
+      const ix=j.hourly.time.map((_,i)=>i).filter(i=>i>=s&&i<=Math.min(23,e)),f=k=>ix.map(i=>j.hourly[k][i]).filter(v=>v!=null);
+      h+=`<div class="card"><div class="b"><b>${esc(n)}</b><div>${Math.min(...f('temperature_2m'))}–${Math.max(...f('temperature_2m'))} °C · pluie jusqu'à ${Math.max(...f('precipitation_probability'))} % · vent jusqu'à ${Math.max(...f('wind_speed_10m'))} km/h</div><div class="mute">Source Open-Meteo, coordonnées de la gare</div></div></div>`}
+    catch{h+=`<div class="card"><b>${esc(n)}</b> : météo indisponible.</div>`}}
+  return h}
+const outside=d=>d<iso(ymd(D.meta.start))||d>iso(ymd(D.meta.end))?`<p class="warn">Cette date est hors de la période couverte par les horaires (${ymd(D.meta.start).toLocaleDateString('fr')} – ${ymd(D.meta.end).toLocaleDateString('fr')}) : aucune circulation ne peut être affirmée.</p>`:'';
+const finder=(id,ph)=>`<input id="${id}" placeholder="${ph}" autocomplete="off"><div id="${id}r"></div>`;
+const dateIn=(id,v)=>`<input type="date" id="${id}" value="${v}" min="${iso(ymd(D.meta.start))}" max="${iso(ymd(D.meta.end))}">`;
+async function view(){
+  const h=location.hash.slice(1)||'/';document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.getAttribute('href')==='#'+h));
+  if(h==='/')return app.innerHTML=`<h2>Prépare ta séance de spotting</h2><p>Choisis tes gares, ta plage horaire et les trains à ne pas rater. Gratuit, sans compte.</p>
+  <a class="btn big" href="#/creer" data-new>Créer une nouvelle séance de spotting</a>${(D.meta.warnings||[]).map(w=>`<p class="warn">Limite des données : ${esc(w)}</p>`).join('')}<p class="mute">Horaires théoriques du ${ymd(D.meta.start).toLocaleDateString('fr')} au ${ymd(D.meta.end).toLocaleDateString('fr')} (version ${esc(D.meta.version)}). Le temps réel, quand il existe, est signalé en vert avec son heure de mise à jour.</p>${legal()}`;
+  if(h==='/creer'){
+    if(W.step===1)return app.innerHTML=`${steps(1)}<h2>Sélection d'une gare ou de plusieurs gares</h2>${finder('q','Nom de la gare')}
+    <h3>Gares retenues</h3><div>${W.picked.map(u=>`<span class="chip">${esc(stName(u))} <a href="#" data-rm="${u}" style="color:#fff">✕</a></span>`).join('')||'<span class="mute">Aucune pour l’instant</span>'}</div>
+    <div class="foot"><div><button class="btn big" data-go="2" ${W.picked.length?'':'disabled'}>Continuer</button></div></div>`;
+    if(W.step===2)return app.innerHTML=`${steps(2)}<h2>Date et plage horaire</h2><label>Date</label>${dateIn('d',W.date)}
+    <div class="row"><div><label>Début</label><input type="time" id="f" value="${W.from}"></div><div><label>Fin</label><input type="time" id="t" value="${W.to}"></div></div>
+    <div class="foot"><div><button class="btn alt" data-go="1">Retour</button><button class="btn" data-go="3" style="flex:2">Voir les trains</button></div></div>`;
+    if(W.step===3){W.trains=await find(W.picked,W.date,W.from,W.to);return app.innerHTML=`${steps(3)}<h2>Sélection des trains</h2><p class="mute">${W.trains.length} circulations · ${W.sel.size} choisie(s)</p>
+    ${rtBanner()}${outside(W.date)}<div>${W.trains.map(t=>card(t)).join('')||'<p class="warn">Aucune circulation vérifiable pour cette date et cette plage.</p>'}</div>
+    <div class="foot"><div><button class="btn alt" data-go="2">Retour</button><button class="btn" data-go="4" style="flex:2" ${W.sel.size?'':'disabled'}>Récapitulatif</button></div></div>`}
+    if(W.step===4){const ch=W.trains.filter(t=>W.sel.has(t.id));app.innerHTML=`${steps(4)}<h2>Récapitulatif</h2><p>${W.date} · ${W.from}–${W.to}</p><h3>Trains à spotter (${ch.length})</h3>${ch.map(t=>card(t,false)).join('')}
+    <h3>Météo de votre coin</h3><div id="meteo">Chargement…</div><label>Nom de la séance</label><input id="nm" value="${esc(W.name||'Séance du '+W.date)}">
+    <p class="mute">${me?'Sera enregistrée sur votre compte ('+esc(me.pseudo)+').':'Sera enregistrée sur cet appareil. <a href="#/compte">Connectez-vous</a> pour la retrouver partout.'}</p>
+    <div class="foot"><div><button class="btn alt" data-go="3">Retour</button><button class="btn big" data-save style="flex:2">Enregistrer la séance</button></div></div>`;
+    $('#meteo').innerHTML=await weather()}return}
+  if(h==='/gares'){let l='';if(G.u){G.list=await find([G.u],G.date||W.date,G.from,G.to);l=`<h3>${esc(stName(G.u))}</h3><p class="mute">${G.list.length} circulations</p>${rtBanner()}${outside(G.date||W.date)}${G.list.map(t=>card(t,false)).join('')}`}
+    return app.innerHTML=`<h2>Gares et circulations</h2>${finder('gq','Rechercher une gare')}<label>Date</label>${dateIn('gd',G.date||W.date)}
+    <div class="row"><div><label>De</label><input type="time" id="gf" value="${G.from}"></div><div><label>À</label><input type="time" id="gt" value="${G.to}"></div></div>
+    <p><button class="btn" data-gshow>Afficher</button></p>${l}`}
+  if(h==='/train')return app.innerHTML=`<h2>Rechercher un train</h2><label>Numéro du train</label><input id="tn" inputmode="numeric" placeholder="ex. 862526" value="${esc(G.tn||'')}"><label>Date</label>${dateIn('td',G.td||W.date)}
+    <p><button class="btn" data-tsearch>Chercher</button></p><div id="tres">${G.tres||''}</div>`;
+  if(h==='/compte')return app.innerHTML=me?`<h2>Compte</h2><p>Connecté : <b>${esc(me.pseudo)}</b></p><button class="btn alt" data-logout>Se déconnecter</button>`:
+    `<h2>Connexion / Inscription</h2><p class="mute">Facultatif : un compte sert uniquement à retrouver vos séances sur tous vos appareils.</p><label>Pseudo</label><input id="ap" autocomplete="username"><label>Mot de passe (10 caractères minimum)</label><input id="aw" type="password" autocomplete="current-password">
+    <p id="aerr" class="warn" hidden></p><p class="row"><button class="btn" data-auth="login">Se connecter</button><button class="btn alt" data-auth="register">Créer un compte</button></p>`;
+  if(h==='/seances'){let srv=[];if(me)try{srv=(await api('GET','sessions')).sessions}catch{}
+    const li=(s,src)=>`<div class="card"><div class="b"><b>${esc(s.name)}</b> <span class="chip">${src==='srv'?'Compte':'Cet appareil'}</span><div>${s.date} · ${s.from}–${s.to}</div><div class="mute">${s.stations.map(esc).join(', ')} · ${src==='srv'?s.count:s.trains.length} train(s)</div></div>
+    <a class="btn sm alt" href="#/seance/${src}-${s.id}">Ouvrir</a><button class="btn sm alt" data-del="${src}-${s.id}">Supprimer</button></div>`;
+    return app.innerHTML=`<h2>Mes séances</h2><a class="btn big" href="#/creer" data-new>Créer une nouvelle séance de spotting</a>${me?'':'<p class="mute">Sans compte, les séances restent sur cet appareil. <a href="#/compte">Se connecter</a></p>'}
+    ${srv.map(s=>li(s,'srv')).join('')}${saved().map(s=>li(s,'loc')).join('')||(srv.length?'':'<p>Aucune séance enregistrée.</p>')}`}
+  if(h.startsWith('/seance/')){const [src,id]=[h.slice(8,11),h.slice(12)];let s;
+    if(src==='srv')try{s=(await api('GET','sessions/'+id)).session}catch{}else s=saved().find(x=>x.id===id);
+    if(!s)return app.innerHTML='<p>Séance introuvable.</p>';RT={};
+    return app.innerHTML=`<h2>${esc(s.name)}</h2><p>${s.date} · ${s.from}–${s.to} · ${s.stations.map(esc).join(', ')}</p>${s.trains.map(t=>card(t,false)).join('')}<a class="btn alt" href="#/seances">Retour</a>`}
+  if(h.startsWith('/detail/')){const [,,no0,sd0,from]=h.split('/'),no=decodeURIComponent(no0),sd=sd0||W.date.replace(/-/g,''),d=`${sd.slice(0,4)}-${sd.slice(4,6)}-${sd.slice(6)}`;
+    let sh={};try{sh=await get(`data/tr/${no.slice(-2).padStart(2,'0')}.json`)}catch{}
+    const all=(sh[no]||[]).map(([sv,r,st])=>({sv,r,st,on:active(sv,d,0)})),L=all.filter(x=>x.on);
+    if(!all.length)return app.innerHTML=`<h2>Train n° ${esc(no)}</h2><p class="warn">Ce train n'existe pas dans le jeu de données.</p><a class="btn alt" href="javascript:history.back()">Retour</a>`;
+    const x=L[0]||all[0],r=D.routes[x.r],list=x.st.map(a=>({no,st:a[0],sd,arr:a[1],dep:a[2]}));
+    RT={};rtInfo='';rtErr='';if(L.length&&sd===today().replace(/-/g,'')){try{const j=await api('GET','realtime?stops='+[...new Set(list.map(a=>a.st))].join(','));RT=j.trains;rtInfo=j.feedTimestamp}catch{rtErr='Temps réel indisponible pour le moment : horaires théoriques uniquement.'}}
+    const tm=m=>hhmm(m)+(m>=1440?' <span class="mute">+1 j</span>':'');
+    return app.innerHTML=`<h2>Train n° ${esc(no)}</h2><p><b>${esc(r[0])}</b> ${esc(r[1])}<br><span class="mute">${esc(r[2])}</span></p>
+    <p><span class="chip" style="background:${L.length?'var(--ok)':'#8a96a3'}">${L.length?'Circule le '+d:'Ne circule pas le '+d}</span>${L.length>1?'<span class="mute"> (plusieurs variantes ce jour-là : la première est affichée)</span>':''}</p>${rtBanner()}
+    <h3>Arrêts (${list.length}) · horaires théoriques</h3>${list.map((a,i)=>{const q=L.length?rtMatch(RT,a):null,u=q&&q.ts?new Date(q.ts*1000).toLocaleTimeString('fr',{hour:'2-digit',minute:'2-digit'}):'';
+      const live=q?(q.skipped?'<b style="color:#b3261e">Arrêt supprimé (temps réel)</b>':q.tripCancelled?'<b style="color:#b3261e">Train supprimé (temps réel)</b>':`<b style="color:var(--ok)">${q.delay?(q.delay>0?'+':'')+Math.round(q.delay/60)+' min':'à l’heure'} (temps réel, maj ${u})</b>`):'';
+      return`<div class="card ${a.st===from?'sel':''}"><div class="time t" style="font-size:24px">${tm(a.dep)}</div><div class="b"><b>${esc(stName(a.st))}</b>${i&&a.arr!==a.dep?`<div class="mute">arrivée ${tm(a.arr)}</div>`:''}<div>${live}</div></div></div>`}).join('')}
+    <h3>Composition</h3><p class="warn">La composition (type de matériel, nombre de voitures) n'est pas fournie par les données ouvertes utilisées (GTFS et GTFS-RT). Elle n'est donc pas affichée.</p>
+    <a class="btn alt" href="javascript:history.back()">Retour</a>`}
+  app.innerHTML='<p>Page introuvable.</p>'}
+async function trainSearch(){const n=$('#tn').value.trim(),d=$('#td').value;G.tn=n;G.td=d;if(!/^\d+$/.test(n)){G.tres='<p class="warn">Numéro invalide.</p>';return view()}
+  let sh={};try{sh=await get(`data/tr/${n.slice(-2).padStart(2,'0')}.json`)}catch{}
+  const L=(sh[n]||[]).map(([sv,r,st])=>({sv,r,st,on:active(sv,d,0)})).sort((a,b)=>b.on-a.on);
+  G.tres=L.length?L.map(x=>`<div class="card" style="display:block"><b>${esc(D.routes[x.r][0])} ${esc(D.routes[x.r][1])}</b> <span class="chip" style="background:${x.on?'var(--ok)':'#8a96a3'}">${x.on?'Circule le '+d:'Ne circule pas le '+d}</span>
+    <div class="mute">${esc(D.routes[x.r][2])} · horaires théoriques</div>${x.st.map(s=>`<div>${hhmm(s[2])} <b>${esc(stName(s[0]))}</b></div>`).join('')}</div>`).join(''):'<p class="warn">Aucun train n° '+esc(n)+' dans ce jeu de données.</p>';view()}
+const legal=()=>`<p class="note">SpotterRail est un projet indépendant, non affilié à la SNCF. Horaires issus des données ouvertes SNCF publiées sur transport.data.gouv.fr (licence ODbL). Les horaires sont théoriques, sauf mention « temps réel ».</p>`;
+const route=()=>{$('#nav').innerHTML=[['/','Accueil'],['/creer','Créer une séance'],['/gares','Gares et circulations'],['/train','Rechercher un train'],['/seances','Mes séances'],['/compte',me?esc(me.pseudo):'Connexion / Inscription']].map(([h,l])=>`<a href="#${h}">${l}</a>`).join('');view().catch(e=>app.innerHTML=`<p class="warn">Erreur : ${esc(e.message)}</p>`)};
+addEventListener('hashchange',route);
+document.addEventListener('input',e=>{const id=e.target.id;if(id!=='q'&&id!=='gq')return;const q=norm(e.target.value.trim());
+  $('#'+id+'r').innerHTML=q.length<2?'':D.idx.filter(([n])=>n.includes(q)).sort((a,b)=>(b[0].startsWith(q)-a[0].startsWith(q))||a[0].localeCompare(b[0])).slice(0,12).map(([,s])=>`<div class="card"><div class="b"><b>${esc(s[1])}</b></div><button class="btn sm" ${id==='q'?'data-add':'data-pick'}="${s[0]}">${id==='q'?'Ajouter':'Choisir'}</button></div>`).join('')||'<p class="mute">Aucune gare ferroviaire trouvée.</p>'});
+document.addEventListener('click',async e=>{const a=e.target.closest('[data-add],[data-rm],[data-go],[data-tog],[data-save],[data-del],[data-new],[data-pick],[data-gshow],[data-tsearch],[data-auth],[data-logout]');if(!a)return;
+  const k=a.dataset;if(k.rm!==undefined)e.preventDefault();
+  if(k.new!==undefined)W={...W,picked:[],sel:new Set(),trains:[],step:1,name:''};
+  if(k.add&&!W.picked.includes(k.add)){W.picked.push(k.add);return view()}
+  if(k.rm){W.picked=W.picked.filter(u=>u!==k.rm);return view()}
+  if(k.pick){G.u=k.pick;return view()}
+  if(k.gshow!==undefined){G.date=$('#gd').value;G.from=$('#gf').value;G.to=$('#gt').value;return view()}
+  if(k.tsearch!==undefined)return trainSearch();
+  if(k.go){if(W.step===2){W.date=$('#d').value||W.date;W.from=$('#f').value;W.to=$('#t').value}W.step=+k.go;return view()}
+  if(k.tog!==undefined){W.sel.has(k.tog)?W.sel.delete(k.tog):W.sel.add(k.tog);const y=scrollY;await view();scrollTo(0,y)}
+  if(k.save!==undefined){const ch=W.trains.filter(t=>W.sel.has(t.id)),s={name:$('#nm').value||'Séance',date:W.date,from:W.from,to:W.to,stations:W.picked.map(stName),trains:ch};
+    try{if(me)await api('POST','sessions',s);else store([{id:crypto.randomUUID(),...s},...saved()]);location.hash='#/seances'}catch(x){toast(x.message)}}
+  if(k.del){if(confirm('Supprimer cette séance ?')){const [src,id]=[k.del.slice(0,3),k.del.slice(4)];
+    try{if(src==='srv')await api('DELETE','sessions/'+id);else store(saved().filter(s=>s.id!==id))}catch(x){toast(x.message)}view()}}
+  if(k.auth){try{me=(await api('POST',k.auth,{pseudo:$('#ap').value,password:$('#aw').value})).user;location.hash='#/seances';route()}catch(x){const p=$('#aerr');p.hidden=false;p.textContent=x.message}}
+  if(k.logout!==undefined){await api('POST','logout',{});me=null;route()}});
+init().catch(e=>app.innerHTML=`<p class="warn">Impossible de charger les données : ${esc(e.message)}</p>`);
+</script></body></html>
